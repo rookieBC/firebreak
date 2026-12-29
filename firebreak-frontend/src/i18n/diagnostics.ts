@@ -21,6 +21,33 @@ const diagnostics: Readonly<Record<string, string>> = {
   "来源 IP 无效": "Invalid source IP.",
   请核对当前网站并确认变更: "Check the current site and confirm the change.",
   自动封禁仅可由蜜罐触发: "Only a honeypot can trigger an automatic block.",
+  自动封禁仅可由系统联动触发:
+    "Automatic blocks can only be triggered by system policies.",
+  "本机 NDR 模块未初始化": "The local NDR module is not initialized.",
+  "启用实时旁路抓包前请先选择监听网卡":
+    "Select a network interface before enabling live passive capture.",
+  "文件格式无效，仅支持标准 PCAP 或 PCAPNG 抓包文件":
+    "Invalid file format. Only standard PCAP or PCAPNG captures are supported.",
+  "抓包文件大小超过 200 MiB 限制":
+    "Capture file exceeds the 200 MiB size limit.",
+  "离线分析任务队列已满，请稍后重试":
+    "The offline analysis queue is full. Try again shortly.",
+  "该抓包任务正在回放分析中，请等待完成后再删除":
+    "Wait for replay analysis to finish before deleting this task.",
+  "请使用 multipart/form-data 上传抓包文件":
+    "Upload the capture file using multipart/form-data.",
+  "未收到有效的 file 上传字段": "Missing valid file field in upload.",
+  "本机规则校验繁忙，请稍后重试":
+    "Rule validation is busy. Try again shortly.",
+  "未解析出任何可执行的有效 Suricata alert 规则":
+    "No executable Suricata alert rules were found.",
+  "内置规则集不可删除，可将其停用":
+    "Built-in rulesets cannot be deleted. Disable them instead.",
+  "内置规则集只允许启用或停用，如需扩展请新建自定义规则集":
+    "Built-in rulesets can only be enabled or disabled. Create a custom ruleset to extend rules.",
+  "记录不存在": "Record not found.",
+  "配置版本冲突，请刷新后重试":
+    "Configuration version conflict. Refresh and try again.",
   "名单所属网站已变更，请刷新":
     "The site for this list changed. Refresh to continue.",
   "记录已变更，请刷新": "Record changed. Refresh to continue.",
