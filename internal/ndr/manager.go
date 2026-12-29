@@ -17,11 +17,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yaklang/shark"
-	"github.com/yaklang/shark/pcaputil"
 	"github.com/yaklang/shark/suricata"
 
 	"github.com/yaklang/firebreak/internal/geoip"
 	"github.com/yaklang/firebreak/internal/ndr/analyze"
+	"github.com/yaklang/firebreak/internal/ndr/caphelper"
+	"github.com/yaklang/firebreak/internal/ndr/ingest"
 	"github.com/yaklang/firebreak/internal/ndr/model"
 	"github.com/yaklang/firebreak/internal/ndr/store"
 	_ "github.com/yaklang/firebreak/internal/ndr/store/sqlite"
@@ -50,24 +51,27 @@ type Options struct {
 }
 
 type SensorRuntimeStatus struct {
-	Driver             string                  `json:"driver"`
-	Config             model.SensorConfig      `json:"config"`
-	LiveRunning        bool                    `json:"liveRunning"`
-	LiveInterface      string                  `json:"liveInterface,omitempty"`
-	EffectiveBPF       string                  `json:"effectiveBpf,omitempty"`
-	LiveStartedAtNs    int64                   `json:"liveStartedAtNs,omitempty"`
-	LastError          string                  `json:"lastError,omitempty"`
-	Interfaces         []NetworkInterface      `json:"interfaces"`
-	InterfaceError     string                  `json:"interfaceError,omitempty"`
-	ActiveRules        int                     `json:"activeRules"`
-	RuleReloads        uint64                  `json:"ruleReloads"`
-	QueueDepth         int                     `json:"queueDepth"`
-	DroppedTelemetry   uint64                  `json:"droppedTelemetry"`
-	LiveFlowsObserved  uint64                  `json:"liveFlowsObserved"`
-	LiveEventsObserved uint64                  `json:"liveEventsObserved"`
-	LiveAlertsEmitted  uint64                  `json:"liveAlertsEmitted"`
-	SuricataStats      suricata.EngineStats    `json:"suricataStats"`
-	Analyzers          []analyze.AnalyzerStats `json:"analyzers"`
+	Driver               string                  `json:"driver"`
+	Config               model.SensorConfig      `json:"config"`
+	LiveRunning          bool                    `json:"liveRunning"`
+	LiveInterface        string                  `json:"liveInterface,omitempty"`
+	EffectiveBPF         string                  `json:"effectiveBpf,omitempty"`
+	LiveStartedAtNs      int64                   `json:"liveStartedAtNs,omitempty"`
+	LastError            string                  `json:"lastError,omitempty"`
+	Interfaces           []NetworkInterface      `json:"interfaces"`
+	InterfaceError       string                  `json:"interfaceError,omitempty"`
+	ActiveRules          int                     `json:"activeRules"`
+	RuleReloads          uint64                  `json:"ruleReloads"`
+	QueueDepth           int                     `json:"queueDepth"`
+	DroppedTelemetry     uint64                  `json:"droppedTelemetry"`
+	LiveFlowsObserved    uint64                  `json:"liveFlowsObserved"`
+	LiveEventsObserved   uint64                  `json:"liveEventsObserved"`
+	LiveAlertsEmitted    uint64                  `json:"liveAlertsEmitted"`
+	SuricataStats        suricata.EngineStats    `json:"suricataStats"`
+	Analyzers            []analyze.AnalyzerStats `json:"analyzers"`
+	CapturePrivilege     caphelper.ProbeReport   `json:"capturePrivilege"`
+	DataSources          []ingest.Descriptor     `json:"dataSources"`
+	SupportedSourceKinds []ingest.SourceKind     `json:"supportedSourceKinds"`
 }
 
 type ingestEnvelope struct {
@@ -91,13 +95,15 @@ type Manager struct {
 
 	liveMu        sync.Mutex
 	liveEngine    *suricata.Engine
-	liveCancel    context.CancelFunc
-	liveDone      chan struct{}
 	liveRunning   bool
 	liveIface     string
 	liveBPF       string
 	liveStartedNs int64
 	lastLiveErr   string
+
+	helperClient *caphelper.Client
+	sources      *ingest.Registry
+	liveSource   *ingest.LocalHelperSource
 
 	ingestCh chan ingestEnvelope
 	pcapJobs chan string
@@ -207,6 +213,21 @@ func Open(ctx context.Context, opts Options) (*Manager, error) {
 		return nil, err
 	}
 	m.liveEngine = liveEng
+	m.helperClient = caphelper.NewClient()
+	m.sources = ingest.NewRegistry()
+	m.liveSource = ingest.NewLocalHelperSource(m.helperClient)
+	m.liveSource.SetOnExit(func(err error) {
+		if err == nil {
+			return
+		}
+		m.liveMu.Lock()
+		if m.liveRunning {
+			m.liveRunning = false
+			m.lastLiveErr = err.Error()
+		}
+		m.liveMu.Unlock()
+	})
+	m.sources.RegisterSource(m.liveSource)
 
 	m.wg.Add(3)
 	go func() { defer m.wg.Done(); m.runIngestWriter() }()
@@ -226,7 +247,7 @@ func Open(ctx context.Context, opts Options) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) Store() store.Store       { return m.store }
+func (m *Manager) Store() store.Store        { return m.store }
 func (m *Manager) Rulesets() *RulesetManager { return m.rulesets }
 
 // RegisterAnalyzer mounts an additional threat Analyzer into the live and
@@ -282,7 +303,8 @@ func (m *Manager) Status(ctx context.Context) (SensorRuntimeStatus, error) {
 	if err != nil {
 		return SensorRuntimeStatus{}, err
 	}
-	ifaces, ifaceErr := ListInterfaces()
+	probe := m.helperClient.Probe(ctx)
+	ifaces, ifaceErr := listInterfacesFromProbe(probe)
 	var ifaceErrMsg string
 	if ifaceErr != nil {
 		ifaceErrMsg = ifaceErr.Error()
@@ -304,24 +326,27 @@ func (m *Manager) Status(ctx context.Context) (SensorRuntimeStatus, error) {
 	}
 
 	return SensorRuntimeStatus{
-		Driver:             m.store.DriverName(),
-		Config:             cfg,
-		LiveRunning:        liveRunning,
-		LiveInterface:      liveIface,
-		EffectiveBPF:       liveBPF,
-		LiveStartedAtNs:    liveStarted,
-		LastError:          lastErr,
-		Interfaces:         ifaces,
-		InterfaceError:     ifaceErrMsg,
-		ActiveRules:        activeRules,
-		RuleReloads:        reloads,
-		QueueDepth:         len(m.ingestCh),
-		DroppedTelemetry:   m.droppedTelemetry.Load(),
-		LiveFlowsObserved:  m.liveFlowsCount.Load(),
-		LiveEventsObserved: m.liveEventsCount.Load(),
-		LiveAlertsEmitted:  m.liveAlertsCount.Load(),
-		SuricataStats:      suriStats,
-		Analyzers:          m.orchestrator.Stats(),
+		Driver:               m.store.DriverName(),
+		Config:               cfg,
+		LiveRunning:          liveRunning,
+		LiveInterface:        liveIface,
+		EffectiveBPF:         liveBPF,
+		LiveStartedAtNs:      liveStarted,
+		LastError:            lastErr,
+		Interfaces:           ifaces,
+		InterfaceError:       ifaceErrMsg,
+		ActiveRules:          activeRules,
+		RuleReloads:          reloads,
+		QueueDepth:           len(m.ingestCh),
+		DroppedTelemetry:     m.droppedTelemetry.Load(),
+		LiveFlowsObserved:    m.liveFlowsCount.Load(),
+		LiveEventsObserved:   m.liveEventsCount.Load(),
+		LiveAlertsEmitted:    m.liveAlertsCount.Load(),
+		SuricataStats:        suriStats,
+		Analyzers:            m.orchestrator.Stats(),
+		CapturePrivilege:     probe,
+		DataSources:          m.sources.ListDescriptors(),
+		SupportedSourceKinds: m.sources.SupportedKinds(),
 	}, nil
 }
 
@@ -374,107 +399,56 @@ func (m *Manager) HomeNetExpr() string {
 func (m *Manager) restartLiveCapture(cfg model.SensorConfig) error {
 	m.stopLiveCapture()
 
-	m.liveMu.Lock()
 	if err := m.baseCtx.Err(); err != nil {
-		m.liveMu.Unlock()
 		return err
 	}
-	if m.liveEngine == nil {
-		m.liveMu.Unlock()
+	m.liveMu.Lock()
+	eng := m.liveEngine
+	m.liveMu.Unlock()
+	if eng == nil {
 		return errors.New("Suricata 引擎尚未就绪")
 	}
 
-	capCtx, cancel := context.WithCancel(m.baseCtx)
-	done := make(chan struct{})
 	effBPF := BuildEffectiveBPF(cfg.BPFFilter, m.excludeTCPPorts...)
+	src := m.liveSource
+	if src == nil {
+		src = ingest.NewLocalHelperSource(m.helperClient)
+		m.liveMu.Lock()
+		m.liveSource = src
+		m.liveMu.Unlock()
+		if m.sources != nil {
+			m.sources.RegisterSource(src)
+		}
+	}
+	src.Configure(cfg.Interface, effBPF, cfg.Promiscuous, cfg.EnableSuricata)
 
-	m.liveCancel = cancel
-	m.liveDone = done
+	if err := src.Start(m.baseCtx, m); err != nil {
+		m.liveMu.Lock()
+		m.liveRunning = false
+		m.liveIface = cfg.Interface
+		m.liveBPF = effBPF
+		m.lastLiveErr = err.Error()
+		m.liveMu.Unlock()
+		return fmt.Errorf("无法在网卡 %s 启动抓包（请核对 CAP_NET_RAW 权限与网卡名称）: %w", cfg.Interface, err)
+	}
+
+	m.liveMu.Lock()
 	m.liveRunning = true
 	m.liveIface = cfg.Interface
 	m.liveBPF = effBPF
 	m.liveStartedNs = time.Now().UTC().UnixNano()
 	m.lastLiveErr = ""
-	eng := m.liveEngine
 	m.liveMu.Unlock()
-
-	opts := []pcaputil.CaptureOption{
-		pcaputil.WithContext(capCtx),
-		pcaputil.WithOnFlowRecord(func(fr *shark.FlowRecord) {
-			m.handleFlowRecord(model.LiveSourceID, fr)
-		}),
-		pcaputil.WithOnProtocolMessage(func(ev *shark.Event) {
-			m.handleProtocolEvent(model.LiveSourceID, ev)
-		}),
-	}
-	if effBPF != "" {
-		opts = append(opts, pcaputil.WithBPFFilter(effBPF))
-	}
-	if cfg.EnableSuricata {
-		opts = append(opts, eng.CaptureOption())
-	}
-
-	startupErr := make(chan error, 1)
-	go func() {
-		defer close(done)
-		timer := time.AfterFunc(250*time.Millisecond, func() {
-			select {
-			case startupErr <- nil:
-			default:
-			}
-		})
-		err := pcaputil.Sniff(cfg.Interface, opts...)
-		timer.Stop()
-		if err != nil && capCtx.Err() == nil {
-			m.liveMu.Lock()
-			m.lastLiveErr = err.Error()
-			if m.liveDone == done {
-				m.liveRunning = false
-				m.liveCancel = nil
-				m.liveDone = nil
-			}
-			m.liveMu.Unlock()
-			select {
-			case startupErr <- err:
-			default:
-			}
-			return
-		}
-		m.liveMu.Lock()
-		if m.liveDone == done {
-			m.liveRunning = false
-			m.liveCancel = nil
-			m.liveDone = nil
-		}
-		m.liveMu.Unlock()
-		select {
-		case startupErr <- nil:
-		default:
-		}
-	}()
-
-	if err := <-startupErr; err != nil {
-		cancel()
-		<-done
-		return fmt.Errorf("无法在网卡 %s 启动抓包（请核对 CAP_NET_RAW 权限与网卡名称）: %w", cfg.Interface, err)
-	}
 	return nil
 }
 
 func (m *Manager) stopLiveCapture() {
 	m.liveMu.Lock()
-	cancel := m.liveCancel
-	done := m.liveDone
-	m.liveCancel = nil
-	m.liveDone = nil
+	src := m.liveSource
 	m.liveRunning = false
 	m.liveMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
+	if src != nil {
+		_ = src.Stop()
 	}
 }
 
@@ -640,36 +614,35 @@ func (m *Manager) executePcapJob(jobID string) {
 		defer jobEng.Close()
 	}
 
-	opts := []pcaputil.CaptureOption{
-		pcaputil.WithContext(ctx),
-		pcaputil.WithOnFlowRecord(func(fr *shark.FlowRecord) {
-			if fr == nil {
-				return
-			}
-			flowsCount.Add(1)
-			packetsCount.Add(int64(fr.Packets[0] + fr.Packets[1]))
-			bytesCount.Add(int64(fr.Bytes[0] + fr.Bytes[1]))
-			observeStamp(fr.FirstSeenNs)
-			observeStamp(fr.LastSeenNs)
-			m.handleFlowRecord(jobID, fr)
-		}),
-		pcaputil.WithOnProtocolMessage(func(ev *shark.Event) {
-			if ev == nil {
-				return
-			}
-			eventsCount.Add(1)
-			if !ev.Timestamp.IsZero() {
-				observeStamp(ev.Timestamp.UTC().UnixNano())
-			}
-			emitted := m.handleProtocolEvent(jobID, ev)
-			alertsCount.Add(int64(emitted))
-		}),
+	src := ingest.NewOfflinePcapSource(jobID, job.StoragePath)
+	src.EnableSuricata = enableSuri
+	src.SuricataEngine = jobEng
+	src.OnFlow = func(fr *shark.FlowRecord) {
+		if fr == nil {
+			return
+		}
+		flowsCount.Add(1)
+		packetsCount.Add(int64(fr.Packets[0] + fr.Packets[1]))
+		bytesCount.Add(int64(fr.Bytes[0] + fr.Bytes[1]))
+		observeStamp(fr.FirstSeenNs)
+		observeStamp(fr.LastSeenNs)
 	}
-	if jobEng != nil {
-		opts = append(opts, jobEng.CaptureOption())
+	src.OnEvent = func(ev *shark.Event) {
+		if ev == nil {
+			return
+		}
+		eventsCount.Add(1)
+		if !ev.Timestamp.IsZero() {
+			observeStamp(ev.Timestamp.UTC().UnixNano())
+		}
 	}
-
-	replayErr := pcaputil.OpenPcapFile(job.StoragePath, opts...)
+	if m.sources != nil {
+		m.sources.RegisterSource(src)
+	}
+	replayErr := src.Start(ctx, m)
+	if m.sources != nil {
+		m.sources.UnregisterSource(jobID)
+	}
 	_ = m.Flush(ctx)
 
 	if jobEng != nil {
@@ -734,9 +707,14 @@ func (m *Manager) resolveGeo(ipStr string, isInternal bool) (country, city strin
 	return "", ""
 }
 
-func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
-	if fr == nil {
-		return
+// EmitFlow implements ingest.Sink and persists a normalized connection flow
+// plus host assets, topology edges, rollups, and Analyzer SPI signals.
+func (m *Manager) EmitFlow(sourceID string, flow model.FlowRecord) {
+	if sourceID == "" {
+		sourceID = flow.SourceID
+	}
+	if sourceID == "" {
+		sourceID = model.LiveSourceID
 	}
 	if sourceID == model.LiveSourceID {
 		m.liveFlowsCount.Add(1)
@@ -746,8 +724,8 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 	hm := m.homeMatcher
 	m.cfgMu.RUnlock()
 
-	srcIP, srcInt := hm.Classify(fr.SrcIP)
-	dstIP, dstInt := hm.Classify(fr.DstIP)
+	srcIP, srcInt := hm.Classify(flow.SrcIP)
+	dstIP, dstInt := hm.Classify(flow.DstIP)
 	if srcIP == "" || dstIP == "" {
 		return
 	}
@@ -755,8 +733,8 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 	srcCountry, srcCity := m.resolveGeo(srcIP, srcInt)
 	dstCountry, dstCity := m.resolveGeo(dstIP, dstInt)
 
-	firstNs := fr.FirstSeenNs
-	lastNs := fr.LastSeenNs
+	firstNs := flow.FirstSeenNs
+	lastNs := flow.LastSeenNs
 	nowNs := time.Now().UTC().UnixNano()
 	if firstNs <= 0 {
 		firstNs = nowNs
@@ -765,8 +743,8 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 		lastNs = firstNs
 	}
 	durMs := (lastNs - firstNs) / int64(time.Millisecond)
-	appProto := strings.ToLower(strings.TrimSpace(fr.ApplicationProtocol))
-	transport := strings.ToLower(strings.TrimSpace(fr.Transport))
+	appProto := strings.ToLower(strings.TrimSpace(flow.AppProtocol))
+	transport := strings.ToLower(strings.TrimSpace(flow.Transport))
 	if transport == "" {
 		transport = "tcp"
 	}
@@ -774,9 +752,9 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 	if rollupProto == "" {
 		rollupProto = transport
 	}
-	cid := fr.CommunityID
+	cid := flow.CommunityID
 	if cid == "" {
-		cid = analyze.ComputeCommunityID(transport, srcIP, dstIP, fr.SrcPort, fr.DstPort)
+		cid = analyze.ComputeCommunityID(transport, srcIP, dstIP, flow.SrcPort, flow.DstPort)
 	}
 
 	flowRow := model.FlowRecord{
@@ -785,30 +763,30 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 		CommunityID: cid,
 		Transport:   transport,
 		AppProtocol: appProto,
-		VLANID:      fr.VLAN,
+		VLANID:      flow.VLANID,
 		SrcIP:       srcIP,
-		SrcPort:     fr.SrcPort,
+		SrcPort:     flow.SrcPort,
 		DstIP:       dstIP,
-		DstPort:     fr.DstPort,
+		DstPort:     flow.DstPort,
 		SrcInternal: srcInt,
 		DstInternal: dstInt,
 		Direction:   dir,
 		SrcCountry:  srcCountry,
 		DstCountry:  dstCountry,
-		PacketsC2S:  fr.Packets[0],
-		PacketsS2C:  fr.Packets[1],
-		BytesC2S:    fr.Bytes[0],
-		BytesS2C:    fr.Bytes[1],
-		TCPFlagsC2S: fr.TCPFlags[0],
-		TCPFlagsS2C: fr.TCPFlags[1],
-		CloseReason: fr.CloseReason,
+		PacketsC2S:  flow.PacketsC2S,
+		PacketsS2C:  flow.PacketsS2C,
+		BytesC2S:    flow.BytesC2S,
+		BytesS2C:    flow.BytesS2C,
+		TCPFlagsC2S: flow.TCPFlagsC2S,
+		TCPFlagsS2C: flow.TCPFlagsS2C,
+		CloseReason: flow.CloseReason,
 		FirstSeenNs: firstNs,
 		LastSeenNs:  lastNs,
 		DurationMs:  durMs,
 	}
 
-	totalPkts := int64(fr.Packets[0] + fr.Packets[1])
-	totalBytes := int64(fr.Bytes[0] + fr.Bytes[1])
+	totalPkts := int64(flow.PacketsC2S + flow.PacketsS2C)
+	totalBytes := int64(flow.BytesC2S + flow.BytesS2C)
 	bucketNs := (lastNs / int64(time.Minute)) * int64(time.Minute)
 
 	var protoSlice []string
@@ -816,8 +794,8 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 		protoSlice = []string{appProto}
 	}
 	var dstOpenPorts []uint16
-	if fr.DstPort > 0 && (transport == "tcp" || transport == "udp") {
-		dstOpenPorts = []uint16{fr.DstPort}
+	if flow.DstPort > 0 && (transport == "tcp" || transport == "udp") {
+		dstOpenPorts = []uint16{flow.DstPort}
 	}
 
 	batch := store.IngestBatch{
@@ -831,8 +809,8 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 				City:          srcCity,
 				AppProtocols:  protoSlice,
 				FlowsOutbound: 1,
-				BytesOutbound: int64(fr.Bytes[0]),
-				BytesInbound:  int64(fr.Bytes[1]),
+				BytesOutbound: int64(flow.BytesC2S),
+				BytesInbound:  int64(flow.BytesS2C),
 				FirstSeenNs:   firstNs,
 				LastSeenNs:    lastNs,
 			},
@@ -845,8 +823,8 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 				OpenPorts:     dstOpenPorts,
 				AppProtocols:  protoSlice,
 				FlowsInbound:  1,
-				BytesInbound:  int64(fr.Bytes[0]),
-				BytesOutbound: int64(fr.Bytes[1]),
+				BytesInbound:  int64(flow.BytesC2S),
+				BytesOutbound: int64(flow.BytesS2C),
 				FirstSeenNs:   firstNs,
 				LastSeenNs:    lastNs,
 			},
@@ -856,7 +834,7 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 				SourceID:    sourceID,
 				SrcIP:       srcIP,
 				DstIP:       dstIP,
-				DstPort:     fr.DstPort,
+				DstPort:     flow.DstPort,
 				Transport:   transport,
 				AppProtocol: rollupProto,
 				Direction:   dir,
@@ -880,10 +858,41 @@ func (m *Manager) handleFlowRecord(sourceID string, fr *shark.FlowRecord) {
 	}
 
 	// Dispatch FlowRecord to any future ScopeFlow Analyzer plugins.
-	signals := m.orchestrator.DispatchFlow(m.baseCtx, sourceID, fr)
+	sf := &shark.FlowRecord{
+		CommunityID:         cid,
+		Transport:           transport,
+		SrcIP:               srcIP,
+		DstIP:               dstIP,
+		SrcPort:             flow.SrcPort,
+		DstPort:             flow.DstPort,
+		VLAN:                flow.VLANID,
+		FirstSeenNs:         firstNs,
+		LastSeenNs:          lastNs,
+		Packets:             [2]uint64{flow.PacketsC2S, flow.PacketsS2C},
+		Bytes:               [2]uint64{flow.BytesC2S, flow.BytesS2C},
+		TCPFlags:            [2]uint8{flow.TCPFlagsC2S, flow.TCPFlagsS2C},
+		CloseReason:         flow.CloseReason,
+		ApplicationProtocol: appProto,
+	}
+	signals := m.orchestrator.DispatchFlow(m.baseCtx, sourceID, sf)
 	for _, sig := range signals {
 		m.appendSignalToBatch(&batch, sig)
 	}
+	m.enqueueBatch(batch)
+}
+
+// EmitProtocolEvent implements ingest.Sink for decoded L7 protocol messages.
+func (m *Manager) EmitProtocolEvent(sourceID string, ev *shark.Event) {
+	m.handleProtocolEvent(sourceID, ev)
+}
+
+// EmitSignal implements ingest.Sink for external analyzer/source signals.
+func (m *Manager) EmitSignal(sourceID string, sig analyze.Signal) {
+	if sourceID != "" {
+		sig.SourceID = sourceID
+	}
+	var batch store.IngestBatch
+	m.appendSignalToBatch(&batch, sig)
 	m.enqueueBatch(batch)
 }
 

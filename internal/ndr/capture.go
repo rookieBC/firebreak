@@ -2,10 +2,13 @@ package ndr
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -16,50 +19,71 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/yaklang/shark"
-	"github.com/yaklang/shark/pcaputil"
 
+	"github.com/yaklang/firebreak/internal/ndr/caphelper"
 	"github.com/yaklang/firebreak/internal/ndr/model"
 )
 
-// NetworkInterface summarizes a host capture device reported by libpcap.
-type NetworkInterface struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Addresses   []string `json:"addresses"`
-	Loopback    bool     `json:"loopback"`
-	Up          bool     `json:"up"`
+// NetworkInterface summarizes a host capture device reported by libpcap via
+// the privileged firebreak-cap helper process.
+type NetworkInterface = caphelper.NetworkInterface
+
+// ListInterfaces enumerates available packet capture devices through the
+// firebreak-cap helper probe, falling back to pure-Go net.Interfaces() when the
+// helper binary is not built yet or libpcap enumeration fails.
+func ListInterfaces() ([]NetworkInterface, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	probe := caphelper.NewClient().Probe(ctx)
+	return listInterfacesFromProbe(probe)
 }
 
-// ListInterfaces enumerates available packet capture devices. When libpcap lacks
-// device enumeration permission or no interfaces are accessible, an empty slice
-// and the underlying diagnostic error are returned without failing startup.
-func ListInterfaces() ([]NetworkInterface, error) {
-	devs, err := pcaputil.ListDevices()
+func listInterfacesFromProbe(probe caphelper.ProbeReport) ([]NetworkInterface, error) {
+	if len(probe.Interfaces) > 0 {
+		out := make([]NetworkInterface, len(probe.Interfaces))
+		copy(out, probe.Interfaces)
+		return out, nil
+	}
+	ifaces, err := net.Interfaces()
 	if err != nil {
+		if strings.TrimSpace(probe.Error) != "" {
+			return []NetworkInterface{}, errors.New(probe.Error)
+		}
 		return []NetworkInterface{}, err
 	}
-	out := make([]NetworkInterface, 0, len(devs))
-	for _, d := range devs {
-		addrs := make([]string, 0, len(d.Addresses))
-		isLoop := strings.EqualFold(d.Name, "lo") || strings.EqualFold(d.Name, "lo0")
-		for _, a := range d.Addresses {
-			if len(a.IP) == 0 {
+	out := make([]NetworkInterface, 0, len(ifaces))
+	for _, item := range ifaces {
+		addrs, addrErr := item.Addrs()
+		if addrErr != nil && len(addrs) == 0 {
+			addrs = nil
+		}
+		ips := make([]string, 0, len(addrs))
+		isLoop := item.Flags&net.FlagLoopback != 0 || strings.EqualFold(item.Name, "lo") || strings.EqualFold(item.Name, "lo0")
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if len(ip) == 0 {
 				continue
 			}
-			ipStr := a.IP.String()
-			if !slices.Contains(addrs, ipStr) {
-				addrs = append(addrs, ipStr)
+			s := ip.String()
+			if !slices.Contains(ips, s) {
+				ips = append(ips, s)
 			}
-			if a.IP.IsLoopback() {
+			if ip.IsLoopback() {
 				isLoop = true
 			}
 		}
 		out = append(out, NetworkInterface{
-			Name:        d.Name,
-			Description: strings.TrimSpace(d.Description),
-			Addresses:   addrs,
+			Name:        item.Name,
+			Description: "",
+			Addresses:   ips,
 			Loopback:    isLoop,
-			Up:          len(addrs) > 0 || !isLoop,
+			Up:          item.Flags&net.FlagUp != 0 || len(ips) > 0 || !isLoop,
 		})
 	}
 	return out, nil

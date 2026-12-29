@@ -58,6 +58,35 @@ export type NDRSuricataStats = {
   StreamFrames: number;
 };
 
+export type NDRCapturePrivilege = {
+  helperAvailable: boolean;
+  mode: "broker" | "subprocess" | "unavailable" | string;
+  binaryPath?: string;
+  socketPath?: string;
+  canLiveCapture: boolean;
+  canPromiscuous: boolean;
+  effectiveCapsHex?: string;
+  mainProcessZeroPrivilege: boolean;
+  serviceManaged: boolean;
+  setupHint?: string;
+  interfaces?: NDRNetworkInterface[];
+  error?: string;
+};
+
+export type NDRDataSourceDescriptor = {
+  id: string;
+  name: string;
+  kind: string;
+  capabilities: string[];
+  running: boolean;
+  privilegedHelper: boolean;
+  detail?: string;
+  lastError?: string;
+  packetsIn: number;
+  bytesIn: number;
+  startedAtNs?: number;
+};
+
 export type NDRRuntimeStatus = {
   driver: string;
   config: NDRSensorConfig;
@@ -77,6 +106,9 @@ export type NDRRuntimeStatus = {
   liveAlertsEmitted: number;
   suricataStats: NDRSuricataStats;
   analyzers: NDRAnalyzerStats[];
+  capturePrivilege: NDRCapturePrivilege;
+  dataSources: NDRDataSourceDescriptor[];
+  supportedSourceKinds: string[];
 };
 
 export type NDRPcapJob = {

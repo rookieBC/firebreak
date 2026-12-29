@@ -823,6 +823,17 @@ const formats: [RegExp, string][] = [
   [/^asset 超过 4 MiB：(.+)$/u, "Asset exceeds 4 MiB: $1"],
   [/^非法响应状态码 (\d+)$/u, "Invalid response status $1"],
   [/^report\.kind=(.+)，期望 (.+)$/u, "report.kind=$1, expected $2"],
+  [
+    /^无法在网卡 (.+) 启动抓包（请核对 CAP_NET_RAW 权限与网卡名称）: (.+)$/u,
+    "Cannot start capture on interface $1 (check CAP_NET_RAW on firebreak-cap and the interface name): $2",
+  ],
+  [
+    /^监听网卡 (.+) 位于 (.+)管理接口拒绝列表中$/u,
+    "Interface $1 is denied by the $2 management interface denylist.",
+  ],
+  [/^未指定实时抓包网卡$/u, "No capture interface was selected."],
+  [/^本地实时采集源已在运行$/u, "The local live capture source is already running."],
+  [/^Suricata 引擎尚未就绪$/u, "The Suricata engine is not ready."],
 ];
 
 export function diagnostic(message: string): string {

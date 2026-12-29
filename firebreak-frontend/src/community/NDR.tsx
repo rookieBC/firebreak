@@ -6,6 +6,7 @@ import {
   Bot,
   Check,
   Cpu,
+  Database,
   FileArchive,
   FileCode2,
   FlaskConical,
@@ -16,6 +17,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Trash2,
@@ -43,6 +45,7 @@ import {
   Toggle,
   Toolbar,
   WorkspaceModal,
+  WorkspaceNotice,
   type Tone,
 } from "@/components/density";
 import { BanIP } from "./Access";
@@ -52,6 +55,7 @@ import {
   formatBytes,
   formatEndpoint,
   formatNs,
+  type NDRCapturePrivilege,
   type NDRDetectionAlert,
   type NDRFlowRecord,
   type NDRHostAsset,
@@ -257,6 +261,8 @@ export function NDRPage({ tab = "" }: { tab?: string }) {
 
   const activeJob =
     sourceId !== "live" ? jobs.find((j) => j.id === sourceId) : undefined;
+  const liveCaptureBlocked =
+    !!runtime && !runtime.capturePrivilege.canLiveCapture;
 
   return (
     <>
@@ -316,7 +322,17 @@ export function NDRPage({ tab = "" }: { tab?: string }) {
             {runtime && (
               <Button
                 variant={runtime.liveRunning ? "destructive" : "default"}
-                disabled={sensorTask.busy}
+                disabled={
+                  sensorTask.busy ||
+                  (!runtime.liveRunning && liveCaptureBlocked)
+                }
+                title={
+                  !runtime.liveRunning && liveCaptureBlocked
+                    ? msg(
+                        "特权分离辅助采集程序 firebreak-cap 尚未具备 CAP_NET_RAW，无法启动实时捕获",
+                      )
+                    : undefined
+                }
                 onClick={() =>
                   !runtime.liveRunning && !runtime.config.interface
                     ? setShowConfigModal(true)
@@ -451,6 +467,128 @@ export function NDRPage({ tab = "" }: { tab?: string }) {
               [msg("遥测队列丢弃"), num(runtime.droppedTelemetry)],
             ]}
           />
+          <Panel title={msg("特权分离采集器状态")} icon={<ShieldCheck />}>
+            <KV
+              items={[
+                [
+                  msg("采集器运行模式"),
+                  <code>
+                    {runtime.capturePrivilege.mode || "unavailable"}
+                  </code>,
+                ],
+                [
+                  msg("CAP_NET_RAW 就绪"),
+                  runtime.capturePrivilege.canLiveCapture ? (
+                    <Status tone="success">{msg("已就绪")}</Status>
+                  ) : (
+                    <Status tone="warning">{msg("未就绪")}</Status>
+                  ),
+                ],
+                [
+                  msg("主进程零特权 (CapEff = 0)"),
+                  runtime.capturePrivilege.mainProcessZeroPrivilege ? (
+                    <Status tone="success">{msg("是")}</Status>
+                  ) : (
+                    <Status tone="danger">{msg("否")}</Status>
+                  ),
+                ],
+                [
+                  msg("有效能力位 (CapEff)"),
+                  <code>
+                    {runtime.capturePrivilege.effectiveCapsHex || "—"}
+                  </code>,
+                ],
+                [
+                  msg("辅助采集程序路径"),
+                  runtime.capturePrivilege.binaryPath ||
+                    msg("未发现或由系统服务托管"),
+                ],
+                [
+                  msg("Broker 套接字"),
+                  runtime.capturePrivilege.socketPath || "—",
+                ],
+                [
+                  msg("服务托管模式"),
+                  runtime.capturePrivilege.serviceManaged
+                    ? msg("受 systemd 托管")
+                    : msg("独立进程"),
+                ],
+              ]}
+            />
+            {!runtime.capturePrivilege.canLiveCapture &&
+              runtime.capturePrivilege.setupHint && (
+                <WorkspaceNotice error>
+                  <code>{runtime.capturePrivilege.setupHint}</code>
+                </WorkspaceNotice>
+              )}
+            {runtime.capturePrivilege.error && (
+              <Note error={runtime.capturePrivilege.error} />
+            )}
+          </Panel>
+          <Panel
+            title={msg("已接入数据源底座 (Ingestion SPI)")}
+            icon={<Database />}
+            flush
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{msg("数据源")}</TableHead>
+                  <TableHead>{msg("类型")}</TableHead>
+                  <TableHead>{msg("能力")}</TableHead>
+                  <TableHead>{msg("状态")}</TableHead>
+                  <TableHead>{msg("入站包 / 字节")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(runtime.dataSources || []).map((source) => (
+                  <TableRow key={source.id}>
+                    <TableCell>
+                      <strong>{source.name}</strong>
+                      <small className="ce-muted">
+                        <code>{source.id}</code>
+                      </small>
+                    </TableCell>
+                    <TableCell>
+                      <code>{source.kind}</code>
+                    </TableCell>
+                    <TableCell>
+                      {(source.capabilities || []).join(", ") || "—"}
+                    </TableCell>
+                    <TableCell>
+                      <Toolbar>
+                        <Status
+                          tone={source.running ? "success" : "neutral"}
+                        >
+                          {source.running
+                            ? msg("运行中")
+                            : msg("已停止")}
+                        </Status>
+                        {source.privilegedHelper && (
+                          <Status tone="info">{msg("特权助手")}</Status>
+                        )}
+                      </Toolbar>
+                    </TableCell>
+                    <TableCell>
+                      {num(source.packetsIn)} / {formatBytes(source.bytesIn)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+            <div className="fb-panel-body">
+              <Toolbar>
+                <span className="ce-muted">
+                  {msg("已注册数据源类型")}
+                </span>
+                {(runtime.supportedSourceKinds || []).map((kind) => (
+                  <Status key={kind} tone="info">
+                    {kind}
+                  </Status>
+                ))}
+              </Toolbar>
+            </div>
+          </Panel>
           <Panel title={msg("已挂载分析器 (Analyzer SPI)")} icon={<Layers />} flush>
             <Table>
               <TableHeader>
@@ -491,6 +629,7 @@ export function NDRPage({ tab = "" }: { tab?: string }) {
           initial={runtime.config}
           interfaces={runtime.interfaces}
           interfaceError={runtime.interfaceError}
+          capturePrivilege={runtime.capturePrivilege}
           onClose={() => setShowConfigModal(false)}
           onSaved={() => {
             setShowConfigModal(false);
@@ -511,21 +650,26 @@ function SensorConfigModal({
   initial,
   interfaces,
   interfaceError,
+  capturePrivilege,
   onClose,
   onSaved,
 }: {
   initial: NDRSensorConfig;
   interfaces: NDRRuntimeStatus["interfaces"];
   interfaceError?: string;
+  capturePrivilege: NDRCapturePrivilege;
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const canLiveCapture = capturePrivilege.canLiveCapture;
   const [iface, setIface] = useState(
     initial.interface || interfaces[0]?.name || "",
   );
   const [bpf, setBpf] = useState(initial.bpfFilter);
   const [homeNets, setHomeNets] = useState(initial.homeNets.join(", "));
-  const [enabled, setEnabled] = useState(initial.enabled);
+  const [enabled, setEnabled] = useState(
+    initial.enabled && capturePrivilege.canLiveCapture,
+  );
   const [suri, setSuri] = useState(initial.enableSuricata);
   const [secvec, setSecvec] = useState(initial.enableSecVec);
   const [autoBan, setAutoBan] = useState(initial.autoBanEnabled);
@@ -544,7 +688,7 @@ function SensorConfigModal({
         .filter(Boolean);
       await api<NDRSensorConfig>("ndr/config", {
         ...initial,
-        enabled,
+        enabled: canLiveCapture ? enabled : false,
         interface: iface.trim(),
         bpfFilter: bpf.trim(),
         homeNets: nets,
@@ -570,10 +714,40 @@ function SensorConfigModal({
     >
       <Stack>
         {interfaceError && <Note error={interfaceError} />}
+        {!canLiveCapture && (
+          <WorkspaceNotice error>
+            <div className="fb-ndr-privilege-alert">
+              <strong>{msg("特权分离采集器未就绪，实时旁路捕获暂不可用")}</strong>
+              <span>
+                {msg(
+                  "主进程保持零特权（CapEff = 0）：{0} · 采集器模式：{1}",
+                  capturePrivilege.mainProcessZeroPrivilege
+                    ? msg("是")
+                    : msg("否"),
+                  capturePrivilege.mode || "unavailable",
+                )}
+              </span>
+              <span>
+                {msg(
+                  "请仅向独立 firebreak-cap 辅助采集程序授予 CAP_NET_RAW，切勿向 firebreak-community 主进程授予任何特权。",
+                )}
+              </span>
+              <code>
+                {capturePrivilege.setupHint ||
+                  msg("请先构建并配置 firebreak-cap 辅助采集程序")}
+              </code>
+              {capturePrivilege.error && (
+                <small>{capturePrivilege.error}</small>
+              )}
+            </div>
+          </WorkspaceNotice>
+        )}
         <div className="fb-ndr-grid-2">
           <Field
             label={msg("监听网卡")}
-            hint={msg("实时抓包需要进程具备 CAP_NET_RAW 权限；离线抓包无需网卡权限。")}
+            hint={msg(
+              "主进程保持零特权（CapEff = 0），实时抓包由独立 firebreak-cap 助手持有 CAP_NET_RAW；离线抓包无需网卡权限。",
+            )}
           >
             {(props) =>
               interfaces.length > 0 ? (
@@ -633,7 +807,8 @@ function SensorConfigModal({
 
         <Toolbar>
           <Toggle
-            checked={enabled}
+            checked={canLiveCapture && enabled}
+            disabled={!canLiveCapture}
             onCheckedChange={setEnabled}
             label={msg("保存后立即启用实时旁路捕获")}
           />

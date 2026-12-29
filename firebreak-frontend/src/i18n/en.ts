@@ -2415,4 +2415,39 @@ export const en = {
   "Suricata .rules 规则正文": "Suricata .rules content",
   保存后立即启用该规则集: "Enable this ruleset immediately",
   "NDR 自动封禁": "NDR automatic block",
+
+  // NDR privilege-separated capture helper and ingestion SPI
+  "特权分离辅助采集程序 firebreak-cap 尚未具备 CAP_NET_RAW，无法启动实时捕获":
+    "The privilege-separated helper firebreak-cap lacks CAP_NET_RAW. Live capture cannot start.",
+  特权分离采集器状态: "Privilege-separated collector status",
+  采集器运行模式: "Collector mode",
+  "CAP_NET_RAW 就绪": "CAP_NET_RAW ready",
+  已就绪: "Ready",
+  未就绪: "Not ready",
+  "主进程零特权 (CapEff = 0)": "Main process zero privilege (CapEff = 0)",
+  是: "Yes",
+  否: "No",
+  "有效能力位 (CapEff)": "Effective capabilities (CapEff)",
+  辅助采集程序路径: "Helper binary path",
+  未发现或由系统服务托管: "Not found or managed by a system service",
+  "Broker 套接字": "Broker socket",
+  服务托管模式: "Service management mode",
+  "受 systemd 托管": "Managed by systemd",
+  独立进程: "Standalone process",
+  "已接入数据源底座 (Ingestion SPI)": "Connected data sources (Ingestion SPI)",
+  数据源: "Data source",
+  能力: "Capabilities",
+  "入站包 / 字节": "Inbound packets / bytes",
+  特权助手: "Privileged helper",
+  已注册数据源类型: "Registered data source kinds",
+  "特权分离采集器未就绪，实时旁路捕获暂不可用":
+    "Privilege-separated collector is not ready. Live passive capture is unavailable.",
+  "主进程保持零特权（CapEff = 0）：{0} · 采集器模式：{1}":
+    "Main process stays zero-privilege (CapEff = 0): {0} · Collector mode: {1}",
+  "请仅向独立 firebreak-cap 辅助采集程序授予 CAP_NET_RAW，切勿向 firebreak-community 主进程授予任何特权。":
+    "Grant CAP_NET_RAW only to the dedicated firebreak-cap helper. Never grant privileges to the firebreak-community main process.",
+  "请先构建并配置 firebreak-cap 辅助采集程序":
+    "Build and configure the firebreak-cap helper first",
+  "主进程保持零特权（CapEff = 0），实时抓包由独立 firebreak-cap 助手持有 CAP_NET_RAW；离线抓包无需网卡权限。":
+    "The main process stays zero-privilege (CapEff = 0). Live capture uses the dedicated firebreak-cap helper's CAP_NET_RAW; offline replay needs no interface privileges.",
 } as const;
