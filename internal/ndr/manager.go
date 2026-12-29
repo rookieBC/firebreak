@@ -214,7 +214,14 @@ func Open(ctx context.Context, opts Options) (*Manager, error) {
 	go func() { defer m.wg.Done(); m.runMaintenance() }()
 
 	if cfg.Enabled && cfg.Interface != "" {
-		_ = m.restartLiveCapture(cfg)
+		if err := m.restartLiveCapture(cfg); err != nil {
+			cfg.Enabled = false
+			if reverted, revErr := st.Config().SaveSensorConfig(ctx, cfg); revErr == nil {
+				m.cfgMu.Lock()
+				m.cfg = reverted
+				m.cfgMu.Unlock()
+			}
+		}
 	}
 	return m, nil
 }
@@ -343,6 +350,13 @@ func (m *Manager) ApplyConfig(ctx context.Context, next model.SensorConfig, acto
 
 	if saved.Enabled {
 		if err := m.restartLiveCapture(saved); err != nil {
+			saved.Enabled = false
+			if reverted, revErr := m.store.Config().SaveSensorConfig(ctx, saved); revErr == nil {
+				saved = reverted
+			}
+			m.cfgMu.Lock()
+			m.cfg = saved
+			m.cfgMu.Unlock()
 			return saved, err
 		}
 	} else {
@@ -361,11 +375,12 @@ func (m *Manager) restartLiveCapture(cfg model.SensorConfig) error {
 	m.stopLiveCapture()
 
 	m.liveMu.Lock()
-	defer m.liveMu.Unlock()
-	if m.baseCtx.Err() != nil {
-		return m.baseCtx.Err()
+	if err := m.baseCtx.Err(); err != nil {
+		m.liveMu.Unlock()
+		return err
 	}
 	if m.liveEngine == nil {
+		m.liveMu.Unlock()
 		return errors.New("Suricata 引擎尚未就绪")
 	}
 
@@ -381,6 +396,7 @@ func (m *Manager) restartLiveCapture(cfg model.SensorConfig) error {
 	m.liveStartedNs = time.Now().UTC().UnixNano()
 	m.lastLiveErr = ""
 	eng := m.liveEngine
+	m.liveMu.Unlock()
 
 	opts := []pcaputil.CaptureOption{
 		pcaputil.WithContext(capCtx),
@@ -410,23 +426,31 @@ func (m *Manager) restartLiveCapture(cfg model.SensorConfig) error {
 		err := pcaputil.Sniff(cfg.Interface, opts...)
 		timer.Stop()
 		if err != nil && capCtx.Err() == nil {
+			m.liveMu.Lock()
+			m.lastLiveErr = err.Error()
+			if m.liveDone == done {
+				m.liveRunning = false
+				m.liveCancel = nil
+				m.liveDone = nil
+			}
+			m.liveMu.Unlock()
 			select {
 			case startupErr <- err:
 			default:
 			}
-			m.liveMu.Lock()
-			m.lastLiveErr = err.Error()
-			m.liveRunning = false
-			m.liveMu.Unlock()
 			return
 		}
+		m.liveMu.Lock()
+		if m.liveDone == done {
+			m.liveRunning = false
+			m.liveCancel = nil
+			m.liveDone = nil
+		}
+		m.liveMu.Unlock()
 		select {
 		case startupErr <- nil:
 		default:
 		}
-		m.liveMu.Lock()
-		m.liveRunning = false
-		m.liveMu.Unlock()
 	}()
 
 	if err := <-startupErr; err != nil {

@@ -269,4 +269,24 @@ func TestManagerSinglePassReplayRulesetsAndSPI(t *testing.T) {
 			t.Fatalf("patrol summary leaked raw traffic token %q", secret)
 		}
 	}
+
+	// 7. Regression: failed live capture startup (missing CAP_NET_RAW or invalid NIC)
+	// must never deadlock m.liveMu or block subsequent Status() calls, and must roll back Config.Enabled.
+	curCfg, err := mgr.Store().Config().GetSensorConfig(ctx)
+	if err != nil {
+		t.Fatalf("get sensor config: %v", err)
+	}
+	curCfg.Enabled = true
+	curCfg.Interface = "nonexistent_ndr_iface0"
+	revertedCfg, capErr := mgr.ApplyConfig(ctx, curCfg, "admin")
+	if capErr == nil {
+		t.Fatalf("expected live capture startup error on nonexistent interface")
+	}
+	if revertedCfg.Enabled {
+		t.Fatalf("expected failed capture ApplyConfig to roll back Enabled=false, got %+v", revertedCfg)
+	}
+	postFailStatus, err := mgr.Status(ctx)
+	if err != nil || postFailStatus.LiveRunning || postFailStatus.Config.Enabled || postFailStatus.LastError == "" {
+		t.Fatalf("unexpected post-failure status: %+v (err=%v)", postFailStatus, err)
+	}
 }
