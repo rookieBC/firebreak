@@ -15,6 +15,19 @@ import (
 )
 
 func TestParseProcStatusCapabilities(t *testing.T) {
+	ports := ParseTCPPortList("9080, 19080, 9080, invalid, 0, 70000")
+	if len(ports) != 2 || ports[0] != 9080 || ports[1] != 19080 {
+		t.Fatalf("unexpected parsed ports: %+v", ports)
+	}
+	if got := MergeMandatoryBPF("", 9080); got != "not tcp port 9080" {
+		t.Fatalf("unexpected empty-user mandatory BPF: %q", got)
+	}
+	if got := MergeMandatoryBPF("tcp port 80", 9080, 19080); got != "(tcp port 80) and (not tcp port 9080 and not tcp port 19080)" {
+		t.Fatalf("unexpected merged mandatory BPF: %q", got)
+	}
+	if got := MergeMandatoryBPF("not tcp port 9080", 9080); got != "not tcp port 9080" {
+		t.Fatalf("expected duplicate guard deduplication, got %q", got)
+	}
 	cases := []struct {
 		name          string
 		text          string

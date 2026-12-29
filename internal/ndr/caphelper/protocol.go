@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -22,8 +23,10 @@ const (
 	// firebreak-cap --broker. FIREBREAK_CAP_SOCKET overrides it.
 	DefaultBrokerSocket = "/run/firebreak-ce/cap.sock"
 
-	EnvBrokerSocket = "FIREBREAK_CAP_SOCKET"
-	EnvHelperBinary = "FIREBREAK_CAP_BIN"
+	EnvBrokerSocket    = "FIREBREAK_CAP_SOCKET"
+	EnvHelperBinary    = "FIREBREAK_CAP_BIN"
+	EnvDenyInterfaces  = "FIREBREAK_CAP_DENY_IFACE"
+	EnvExcludeTCPPorts = "FIREBREAK_CAP_EXCLUDE_TCP_PORTS"
 )
 
 // NetworkInterface mirrors a host capture device without exposing libpcap
@@ -48,6 +51,7 @@ type ProbeReport struct {
 	EffectiveCapsHex         string             `json:"effectiveCapsHex,omitempty"`
 	MainProcessZeroPrivilege bool               `json:"mainProcessZeroPrivilege"`
 	ServiceManaged           bool               `json:"serviceManaged"`
+	NoNewPrivs               bool               `json:"noNewPrivs"`
 	SetupHint                string             `json:"setupHint,omitempty"`
 	Interfaces               []NetworkInterface `json:"interfaces,omitempty"`
 	Error                    string             `json:"error,omitempty"`
@@ -126,15 +130,63 @@ func PopulateSetupHint(r *ProbeReport) {
 		r.SetupHint = ""
 		return
 	}
-	if r.ServiceManaged || SelfNoNewPrivs() {
-		r.SetupHint = "检测到主进程运行在受限服务环境（NoNewPrivs），请启用独立特权采集服务：sudo systemctl enable --now firebreak-cap.service（主进程保持 CapEff=0，仅 firebreak-cap.service 持有 CAP_NET_RAW）。"
+	if r.ServiceManaged || r.NoNewPrivs || SelfNoNewPrivs() {
+		r.SetupHint = "sudo systemctl enable --now firebreak-cap.service"
 		return
 	}
 	if r.BinaryPath != "" {
-		r.SetupHint = fmt.Sprintf("请仅为辅助采集程序授予 CAP_NET_RAW 权限（切勿授予主进程 firebreak-community）：sudo setcap cap_net_raw=eip %s", r.BinaryPath)
+		r.SetupHint = fmt.Sprintf("sudo chmod 0750 %s && sudo setcap cap_net_raw=eip %s", r.BinaryPath, r.BinaryPath)
 		return
 	}
-	r.SetupHint = "未找到 firebreak-cap 辅助采集程序，请先执行 make build 生成 bin/firebreak-cap，再执行：sudo setcap cap_net_raw=eip ./bin/firebreak-cap"
+	r.SetupHint = "make build && sudo chmod 0750 ./bin/firebreak-cap && sudo setcap cap_net_raw=eip ./bin/firebreak-cap"
+}
+
+// ParseTCPPortList parses a comma-separated list of valid TCP port numbers.
+func ParseTCPPortList(csv string) []uint16 {
+	var out []uint16
+	seen := make(map[uint16]bool)
+	for _, raw := range strings.Split(csv, ",") {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		v, err := strconv.ParseUint(s, 10, 16)
+		if err != nil || v == 0 {
+			continue
+		}
+		p := uint16(v)
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// MergeMandatoryBPF combines a caller-supplied BPF expression with mandatory
+// management-port exclusions enforced directly inside firebreak-cap.
+func MergeMandatoryBPF(userBPF string, excludeTCPPorts ...uint16) string {
+	var guards []string
+	seen := make(map[uint16]bool)
+	for _, p := range excludeTCPPorts {
+		if p == 0 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		guards = append(guards, "not tcp port "+strconv.FormatUint(uint64(p), 10))
+	}
+	userBPF = strings.TrimSpace(userBPF)
+	if len(guards) == 0 {
+		return userBPF
+	}
+	guardExpr := strings.Join(guards, " and ")
+	if userBPF == "" {
+		return guardExpr
+	}
+	if strings.Contains(userBPF, guardExpr) {
+		return userBPF
+	}
+	return "(" + userBPF + ") and (" + guardExpr + ")"
 }
 
 // EncodeJSONLine returns a newline-terminated JSON encoding of v.

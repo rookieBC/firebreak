@@ -37,16 +37,17 @@ const (
 )
 
 type options struct {
-	probe      bool
-	capture    bool
-	broker     bool
-	iface      string
-	bpf        string
-	promisc    bool
-	snaplen    int
-	denyIface  string
-	socket     string
-	socketMode uint
+	probe           bool
+	capture         bool
+	broker          bool
+	iface           string
+	bpf             string
+	promisc         bool
+	snaplen         int
+	denyIface       string
+	excludeTCPPorts string
+	socket          string
+	socketMode      uint
 }
 
 func main() {
@@ -62,7 +63,8 @@ func run() int {
 	flag.StringVar(&opt.bpf, "bpf", "", "optional kernel BPF filter expression")
 	flag.BoolVar(&opt.promisc, "promisc", true, "enable promiscuous capture when permitted")
 	flag.IntVar(&opt.snaplen, "snaplen", 65535, "capture snapshot length")
-	flag.StringVar(&opt.denyIface, "deny-iface", "", "comma-separated management interface names forbidden from capture")
+	flag.StringVar(&opt.denyIface, "deny-iface", os.Getenv(caphelper.EnvDenyInterfaces), "comma-separated management interface names forbidden from capture")
+	flag.StringVar(&opt.excludeTCPPorts, "exclude-tcp-ports", os.Getenv(caphelper.EnvExcludeTCPPorts), "comma-separated TCP ports excluded unconditionally in kernel BPF")
 	flag.StringVar(&opt.socket, "socket", caphelper.DefaultBrokerSocket, "Unix broker socket path")
 	flag.UintVar(&opt.socketMode, "socket-mode", 0660, "Unix broker socket file mode")
 	flag.Parse()
@@ -178,8 +180,9 @@ func runCapture(opt options) error {
 	if promisc && !caphelper.SelfCanPromiscuous() {
 		promisc = false
 	}
+	effectiveBPF := caphelper.MergeMandatoryBPF(opt.bpf, caphelper.ParseTCPPortList(opt.excludeTCPPorts)...)
 
-	handle, err := openCaptureHandle(iface, snaplen, promisc, opt.bpf)
+	handle, err := openCaptureHandle(iface, snaplen, promisc, effectiveBPF)
 	if err != nil {
 		return fmt.Errorf("打开网卡 %s 失败（请检查 CAP_NET_RAW 权限、网卡名称与 BPF 表达式）: %w", iface, err)
 	}
@@ -371,11 +374,11 @@ func runBroker(opt options) error {
 			}
 			return fmt.Errorf("接受 broker 连接失败: %w", err)
 		}
-		go serveBrokerConn(ctx, conn, socketPath, opt.denyIface)
+		go serveBrokerConn(ctx, conn, socketPath, opt.denyIface, opt.excludeTCPPorts)
 	}
 }
 
-func serveBrokerConn(ctx context.Context, conn net.Conn, socketPath, denyList string) {
+func serveBrokerConn(ctx context.Context, conn net.Conn, socketPath, denyList, excludePorts string) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	reader := bufio.NewReaderSize(io.LimitReader(conn, 8192), 8192)
@@ -417,7 +420,7 @@ func serveBrokerConn(ctx context.Context, conn net.Conn, socketPath, denyList st
 			_ = writeHandshake(conn, caphelper.BrokerHandshake{OK: false, Error: "无法定位 firebreak-cap 自身可执行路径: " + err.Error()})
 			return
 		}
-		child, err := startChildCapture(exe, req, denyList)
+		child, err := startChildCapture(exe, req, denyList, excludePorts)
 		if err != nil {
 			_ = writeHandshake(conn, caphelper.BrokerHandshake{OK: false, Error: err.Error()})
 			return
@@ -478,18 +481,20 @@ type childCapture struct {
 	once   sync.Once
 }
 
-func startChildCapture(exe string, req caphelper.BrokerRequest, denyList string) (*childCapture, error) {
+func startChildCapture(exe string, req caphelper.BrokerRequest, denyList, excludePorts string) (*childCapture, error) {
 	snaplen := int(req.SnapLen)
 	if snaplen <= 0 {
 		snaplen = 65535
 	}
+	effectiveBPF := caphelper.MergeMandatoryBPF(req.BPFFilter, caphelper.ParseTCPPortList(excludePorts)...)
 	args := []string{
 		"--capture",
 		"--iface", req.Interface,
-		"--bpf", req.BPFFilter,
+		"--bpf", effectiveBPF,
 		"--promisc=" + strconv.FormatBool(req.Promiscuous),
 		"--snaplen=" + strconv.Itoa(snaplen),
 		"--deny-iface", denyList,
+		"--exclude-tcp-ports", excludePorts,
 	}
 	cmd := exec.Command(exe, args...)
 	stdin, err := cmd.StdinPipe()

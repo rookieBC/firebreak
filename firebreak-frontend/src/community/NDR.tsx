@@ -170,6 +170,24 @@ function jobStatusText(st: NDRPcapJob["status"]): string {
   }
 }
 
+function formatCaptureSetupCommand(p: NDRCapturePrivilege): string {
+  if (p.serviceManaged || p.noNewPrivs) {
+    return msg(
+      "受限服务环境（NoNewPrivs）：请启用独立采集服务 sudo systemctl enable --now firebreak-cap.service",
+    );
+  }
+  if (p.binaryPath) {
+    return msg(
+      "单机赋权（组隔离 0750 + 最小抓包能力）：sudo chmod 0750 {0} && sudo setcap cap_net_raw=eip {1}",
+      p.binaryPath,
+      p.binaryPath,
+    );
+  }
+  return msg(
+    "请先构建并赋权：make build && sudo chmod 0750 ./bin/firebreak-cap && sudo setcap cap_net_raw=eip ./bin/firebreak-cap",
+  );
+}
+
 export function NDRPage({ tab = "" }: { tab?: string }) {
   const { admin, at, toast, ask } = useEdge();
   const [subPage] = tab.split("?");
@@ -515,12 +533,13 @@ export function NDRPage({ tab = "" }: { tab?: string }) {
                 ],
               ]}
             />
-            {!runtime.capturePrivilege.canLiveCapture &&
-              runtime.capturePrivilege.setupHint && (
-                <WorkspaceNotice error>
-                  <code>{runtime.capturePrivilege.setupHint}</code>
-                </WorkspaceNotice>
-              )}
+            {!runtime.capturePrivilege.canLiveCapture && (
+              <WorkspaceNotice error>
+                <code>
+                  {formatCaptureSetupCommand(runtime.capturePrivilege)}
+                </code>
+              </WorkspaceNotice>
+            )}
             {runtime.capturePrivilege.error && (
               <Note error={runtime.capturePrivilege.error} />
             )}
@@ -732,10 +751,7 @@ function SensorConfigModal({
                   "请仅向独立 firebreak-cap 辅助采集程序授予 CAP_NET_RAW，切勿向 firebreak-community 主进程授予任何特权。",
                 )}
               </span>
-              <code>
-                {capturePrivilege.setupHint ||
-                  msg("请先构建并配置 firebreak-cap 辅助采集程序")}
-              </code>
+              <code>{formatCaptureSetupCommand(capturePrivilege)}</code>
               {capturePrivilege.error && (
                 <small>{capturePrivilege.error}</small>
               )}

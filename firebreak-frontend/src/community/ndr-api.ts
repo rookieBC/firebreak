@@ -68,6 +68,7 @@ export type NDRCapturePrivilege = {
   effectiveCapsHex?: string;
   mainProcessZeroPrivilege: boolean;
   serviceManaged: boolean;
+  noNewPrivs?: boolean;
   setupHint?: string;
   interfaces?: NDRNetworkInterface[];
   error?: string;

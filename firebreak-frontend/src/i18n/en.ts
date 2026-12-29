@@ -2448,6 +2448,12 @@ export const en = {
     "Grant CAP_NET_RAW only to the dedicated firebreak-cap helper. Never grant privileges to the firebreak-community main process.",
   "请先构建并配置 firebreak-cap 辅助采集程序":
     "Build and configure the firebreak-cap helper first",
+  "受限服务环境（NoNewPrivs）：请启用独立采集服务 sudo systemctl enable --now firebreak-cap.service":
+    "Restricted service environment (NoNewPrivs): enable the helper unit with sudo systemctl enable --now firebreak-cap.service",
+  "单机赋权（组隔离 0750 + 最小抓包能力）：sudo chmod 0750 {0} && sudo setcap cap_net_raw=eip {1}":
+    "Standalone setup (group-restricted 0750 + minimal capability): sudo chmod 0750 {0} && sudo setcap cap_net_raw=eip {1}",
+  "请先构建并赋权：make build && sudo chmod 0750 ./bin/firebreak-cap && sudo setcap cap_net_raw=eip ./bin/firebreak-cap":
+    "Build and grant capability first: make build && sudo chmod 0750 ./bin/firebreak-cap && sudo setcap cap_net_raw=eip ./bin/firebreak-cap",
   "主进程保持零特权（CapEff = 0），实时抓包由独立 firebreak-cap 助手持有 CAP_NET_RAW；离线抓包无需网卡权限。":
     "The main process stays zero-privilege (CapEff = 0). Live capture uses the dedicated firebreak-cap helper's CAP_NET_RAW; offline replay needs no interface privileges.",
 } as const;

@@ -59,6 +59,7 @@ func (c *Client) Probe(ctx context.Context) ProbeReport {
 	base := ProbeReport{
 		MainProcessZeroPrivilege: !SelfHasCapNetRaw(),
 		ServiceManaged:           strings.TrimSpace(os.Getenv("INVOCATION_ID")) != "",
+		NoNewPrivs:               SelfNoNewPrivs(),
 	}
 	socket := c.socketPath()
 
@@ -76,6 +77,7 @@ func (c *Client) Probe(ctx context.Context) ProbeReport {
 			rep.SocketPath = socket
 			rep.MainProcessZeroPrivilege = base.MainProcessZeroPrivilege
 			rep.ServiceManaged = base.ServiceManaged
+			rep.NoNewPrivs = base.NoNewPrivs
 			PopulateSetupHint(&rep)
 			return rep
 		}
@@ -97,6 +99,7 @@ func (c *Client) Probe(ctx context.Context) ProbeReport {
 			EffectiveCapsHex:         SelfCapEffHex(),
 			MainProcessZeroPrivilege: base.MainProcessZeroPrivilege,
 			ServiceManaged:           base.ServiceManaged,
+			NoNewPrivs:               base.NoNewPrivs,
 			Error:                    err.Error(),
 		}
 		if brokerErr != nil {
@@ -127,6 +130,7 @@ func (c *Client) Probe(ctx context.Context) ProbeReport {
 			EffectiveCapsHex:         SelfCapEffHex(),
 			MainProcessZeroPrivilege: base.MainProcessZeroPrivilege,
 			ServiceManaged:           base.ServiceManaged,
+			NoNewPrivs:               base.NoNewPrivs,
 			Error:                    msg,
 		}
 		PopulateSetupHint(&rep)
@@ -145,6 +149,7 @@ func (c *Client) Probe(ctx context.Context) ProbeReport {
 			EffectiveCapsHex:         SelfCapEffHex(),
 			MainProcessZeroPrivilege: base.MainProcessZeroPrivilege,
 			ServiceManaged:           base.ServiceManaged,
+			NoNewPrivs:               base.NoNewPrivs,
 			Error:                    "解析 firebreak-cap --probe 输出失败: " + err.Error(),
 		}
 		PopulateSetupHint(&rep)
@@ -156,6 +161,7 @@ func (c *Client) Probe(ctx context.Context) ProbeReport {
 	rep.SocketPath = socket
 	rep.MainProcessZeroPrivilege = base.MainProcessZeroPrivilege
 	rep.ServiceManaged = base.ServiceManaged
+	rep.NoNewPrivs = base.NoNewPrivs
 	PopulateSetupHint(&rep)
 	return rep
 }
