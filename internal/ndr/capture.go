@@ -385,7 +385,8 @@ func BuildSyntheticTrialPcap() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	httpReq := []byte("POST /uploads/shell.php HTTP/1.1\r\nHost: demo.test\r\nUser-Agent: curl/8.4.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 31\r\n\r\nz0=base64_decode('cHduZWQ=');")
+	httpBody := "z0=base64_decode('cHduZWQ=');"
+	httpReq := []byte(fmt.Sprintf("POST /uploads/shell.php HTTP/1.1\r\nHost: demo.test\r\nUser-Agent: curl/8.4.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", len(httpBody), httpBody))
 	reqPkt, err := makeTCP(cIP, sIP, 51422, 80, cSeq, sSeq, false, true, true, false, httpReq)
 	if err != nil {
 		return nil, err

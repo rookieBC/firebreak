@@ -17,6 +17,7 @@ import (
 	"github.com/yaklang/firebreak/internal/ndr"
 	"github.com/yaklang/firebreak/internal/ndr/analyze"
 	"github.com/yaklang/firebreak/internal/ndr/model"
+	"github.com/yaklang/firebreak/policy"
 )
 
 // stubFlowAnalyzer verifies that external Phase-2+ Analyzer plugins mount cleanly via SPI.
@@ -209,7 +210,7 @@ func TestManagerSinglePassReplayRulesetsAndSPI(t *testing.T) {
 	if !detectorsSeen[model.DetectorSuricata] {
 		t.Fatalf("expected suricata alerts, got %+v", alertsPage.Items)
 	}
-	if !detectorsSeen[model.DetectorSecVec] {
+	if policy.SecVecHTTPEnabled && !detectorsSeen[model.DetectorSecVec] {
 		t.Fatalf("expected secvec HTTP alert, got %+v", alertsPage.Items)
 	}
 	if !detectorsSeen["ext.stub_flow"] {

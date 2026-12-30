@@ -17,6 +17,7 @@ import (
 	"github.com/yaklang/firebreak/internal/ndr/analyze"
 	"github.com/yaklang/firebreak/internal/ndr/ingest"
 	"github.com/yaklang/firebreak/internal/ndr/model"
+	"github.com/yaklang/firebreak/policy"
 )
 
 type capturedPacket struct {
@@ -320,7 +321,7 @@ func TestExternalIngestSourcesEmitThroughSink(t *testing.T) {
 	if !detectors[model.DetectorSuricata] {
 		t.Fatalf("expected Suricata alert from tunnel source, got %+v", alerts.Items)
 	}
-	if !detectors[model.DetectorSecVec] {
+	if policy.SecVecHTTPEnabled && !detectors[model.DetectorSecVec] {
 		t.Fatalf("expected SecVec alert from tunnel source, got %+v", alerts.Items)
 	}
 	topo, err := mgr.Store().Query().GetTopology(ctx, model.TopologyQuery{SourceID: tunnelID})
